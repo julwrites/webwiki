@@ -1,20 +1,19 @@
-mod commit_modal;
 mod components;
 mod hooks;
 mod login;
 mod parsers;
 mod search_bar;
 
-use commit_modal::CommitModal;
-use common::WikiPage;
-use components::bottom_bar::BottomBar;
+use common::{ConflictFile, SyncRequest, SyncResponse, WikiPage};
+use components::bottom_bar::{BottomBar, SyncStatus};
 use components::command_palette::CommandPalette;
+use components::conflict_modal::ConflictModal;
 use components::drawer::Drawer;
 use components::history_modal::HistoryModal;
 use components::settings_modal::SettingsModal;
 use gloo_net::http::Request;
 use gloo_storage::Storage;
-use hooks::{use_create_file, use_key_handler, KeyHandlerProps, Shortcuts};
+use hooks::{use_create_file, use_key_handler, KeyHandlerProps, Shortcuts, SyncTrigger};
 use login::Login;
 use parsers::WikiLinkParser;
 use pulldown_cmark::{html, Options, Parser};
@@ -71,65 +70,85 @@ pub fn app() -> Html {
     }
 }
 
-use common::GitStatusResponse;
-
-async fn perform_git_fetch(
+async fn perform_git_sync(
     volume: String,
-    commits_ahead: UseStateHandle<usize>,
-    commits_behind: UseStateHandle<usize>,
-    uncommitted_files: UseStateHandle<usize>,
+    endpoint: &'static str,
+    message: Option<String>,
+    sync_status: UseStateHandle<SyncStatus>,
+    conflict_state: UseStateHandle<Option<(String, Vec<ConflictFile>)>>,
+    show_conflict_modal: UseStateHandle<bool>,
 ) {
-    let url = format!("/api/git/{}/fetch", volume);
-    let resp = Request::post(&url).send().await;
-    if let Ok(r) = resp {
-        if r.status() == 401 {
-            let current_path = gloo_utils::window()
-                .location()
-                .pathname()
-                .unwrap_or_default();
-            if current_path != "/login" {
-                let _ = gloo_utils::window().location().set_href("/login");
+    let current_path = gloo_utils::window()
+        .location()
+        .pathname()
+        .unwrap_or_default();
+    if current_path == "/login" {
+        return;
+    }
+
+    sync_status.set(SyncStatus::Syncing);
+    let url = format!("/api/git/{}/{}", volume, endpoint);
+    let req = if endpoint == "sync" {
+        let author_name = gloo_storage::LocalStorage::get::<String>("author_name").ok();
+        let author_email = gloo_storage::LocalStorage::get::<String>("author_email").ok();
+        let payload = SyncRequest {
+            author_name,
+            author_email,
+            message,
+        };
+        match Request::post(&url).json(&payload) {
+            Ok(r) => r,
+            Err(e) => {
+                sync_status.set(SyncStatus::Error(format!("Request error: {}", e)));
+                return;
             }
-            return;
         }
-        if let Ok(status) = r.json::<GitStatusResponse>().await {
-            commits_ahead.set(status.commits_ahead);
-            commits_behind.set(status.commits_behind);
-            uncommitted_files.set(status.files.len());
+    } else {
+        match Request::post(&url).build() {
+            Ok(r) => r,
+            Err(e) => {
+                sync_status.set(SyncStatus::Error(format!("Request error: {}", e)));
+                return;
+            }
+        }
+    };
+
+    match req.send().await {
+        Ok(r) if r.status() == 401 => {
+            let _ = gloo_utils::window().location().set_href("/login");
+        }
+        Ok(r) if r.status() == 409 => {
+            if let Ok(resp) = r.json::<SyncResponse>().await {
+                let count = resp.conflicts.len();
+                conflict_state.set(Some((resp.message, resp.conflicts)));
+                show_conflict_modal.set(true);
+                sync_status.set(SyncStatus::Conflict(count));
+            } else {
+                sync_status.set(SyncStatus::Error("Merge conflict detected".to_string()));
+            }
+        }
+        Ok(r) if r.ok() => {
+            let msg = r
+                .json::<SyncResponse>()
+                .await
+                .map(|s| s.message)
+                .unwrap_or_else(|_| "Synced".to_string());
+            sync_status.set(SyncStatus::Synced(msg));
+        }
+        Ok(r) => {
+            let err_msg = match r.json::<SyncResponse>().await {
+                Ok(s) => s.message,
+                Err(_) => r
+                    .text()
+                    .await
+                    .unwrap_or_else(|_| format!("HTTP {}", r.status())),
+            };
+            sync_status.set(SyncStatus::Error(err_msg));
+        }
+        Err(e) => {
+            sync_status.set(SyncStatus::Error(format!("Network error: {}", e)));
         }
     }
-}
-
-fn handle_git_action(volume: String, action: &'static str, refresh: Callback<()>) {
-    wasm_bindgen_futures::spawn_local(async move {
-        let url = format!("/api/git/{}/{}", volume, action);
-        let resp = Request::post(&url).send().await;
-        let action_past = match action {
-            "pull" => "pulled from",
-            "push" => "pushed to",
-            _ => "completed action on",
-        };
-        match resp {
-            Ok(r) if r.status() == 401 => {
-                let current_path = gloo_utils::window()
-                    .location()
-                    .pathname()
-                    .unwrap_or_default();
-                if current_path != "/login" {
-                    let _ = gloo_utils::window().location().set_href("/login");
-                }
-            }
-            Ok(r) if r.ok() => {
-                gloo_dialogs::alert(&format!("Successfully {} remote!", action_past));
-                refresh.emit(());
-            }
-            Ok(r) => {
-                let text = r.text().await.unwrap_or_default();
-                gloo_dialogs::alert(&format!("Failed to {}: {}", action, text));
-            }
-            Err(e) => gloo_dialogs::alert(&format!("Network error: {}", e)),
-        }
-    });
 }
 
 #[function_component(Layout)]
@@ -141,18 +160,17 @@ fn layout() -> Html {
         _ => "default".to_string(),
     };
 
-    let show_commit_modal = use_state(|| false);
     let show_settings_modal = use_state(|| false);
     let show_history_modal = use_state(|| false);
+    let show_conflict_modal = use_state(|| false);
     let is_drawer_open = use_state(|| false);
     let is_search_open = use_state(|| false);
     let is_editing = use_state(|| false);
     let shortcuts = use_state(Shortcuts::load);
     let open_search_closure_ref = use_mut_ref(|| Option::<Closure<dyn FnMut()>>::None);
 
-    let commits_ahead = use_state(|| 0);
-    let commits_behind = use_state(|| 0);
-    let uncommitted_files = use_state(|| 0);
+    let sync_status = use_state(|| SyncStatus::Idle);
+    let conflict_state = use_state(|| Option::<(String, Vec<ConflictFile>)>::None);
 
     // Register global JS callback so Vim Normal mode <Ctrl+p><Ctrl+f> can open the Command Palette
     {
@@ -210,109 +228,81 @@ fn layout() -> Html {
         });
     }
 
-    // Periodic Git Status Polling
-    // Uses an in-flight guard so that if a previous git fetch hasn't completed
-    // (e.g. slow/unreachable remote), the next tick is skipped instead of
-    // spawning another task — preventing request pile-up and UI freezing.
+    // Pull latest from remote every time the user connects / switches volume
     {
         let volume = current_volume.clone();
-        let commits_ahead = commits_ahead.clone();
-        let commits_behind = commits_behind.clone();
-        let uncommitted_files = uncommitted_files.clone();
-        use_effect_with(volume.clone(), move |volume| {
-            let volume = volume.clone();
-            let commits_ahead = commits_ahead.clone();
-            let commits_behind = commits_behind.clone();
-            let uncommitted_files = uncommitted_files.clone();
-
-            // Single-threaded wasm: Rc<Cell<bool>> is safe and zero-overhead.
-            let is_fetching = std::rc::Rc::new(std::cell::Cell::new(false));
-
-            let interval = gloo_timers::callback::Interval::new(10_000, {
-                let is_fetching = is_fetching.clone();
-                move || {
-                    // Skip this tick if the previous fetch is still in progress.
-                    if is_fetching.get() {
-                        return;
-                    }
-                    is_fetching.set(true);
-
-                    let is_fetching_done = is_fetching.clone();
-                    let volume = volume.clone();
-                    let commits_ahead = commits_ahead.clone();
-                    let commits_behind = commits_behind.clone();
-                    let uncommitted_files = uncommitted_files.clone();
-                    wasm_bindgen_futures::spawn_local(async move {
-                        let current_path = gloo_utils::window()
-                            .location()
-                            .pathname()
-                            .unwrap_or_default();
-                        if current_path != "/login" {
-                            perform_git_fetch(
-                                volume,
-                                commits_ahead,
-                                commits_behind,
-                                uncommitted_files,
-                            )
-                            .await;
-                        }
-                        // Always clear the flag so the next tick can proceed.
-                        is_fetching_done.set(false);
-                    });
-                }
-            });
-
-            move || {
-                drop(interval);
-            }
-        });
-    }
-
-    // Fetch Git Status Effect
-    {
-        let volume = current_volume.clone();
-        let commits_ahead = commits_ahead.clone();
-        let commits_behind = commits_behind.clone();
-        let uncommitted_files = uncommitted_files.clone();
+        let sync_status = sync_status.clone();
+        let conflict_state = conflict_state.clone();
+        let show_conflict_modal = show_conflict_modal.clone();
         use_effect_with(volume, move |volume| {
             let volume = volume.clone();
-            let commits_ahead = commits_ahead.clone();
-            let commits_behind = commits_behind.clone();
-            let uncommitted_files = uncommitted_files.clone();
+            let sync_status = sync_status.clone();
+            let conflict_state = conflict_state.clone();
+            let show_conflict_modal = show_conflict_modal.clone();
 
             wasm_bindgen_futures::spawn_local(async move {
-                let current_path = gloo_utils::window()
-                    .location()
-                    .pathname()
-                    .unwrap_or_default();
-                if current_path != "/login" {
-                    perform_git_fetch(volume, commits_ahead, commits_behind, uncommitted_files)
-                        .await;
-                }
+                perform_git_sync(
+                    volume,
+                    "pull",
+                    None,
+                    sync_status,
+                    conflict_state,
+                    show_conflict_modal,
+                )
+                .await;
             });
             || ()
         });
     }
 
-    let refresh_git_status = {
+    // Sync on session loss (pagehide / tab close)
+    {
         let volume = current_volume.clone();
-        let commits_ahead = commits_ahead.clone();
-        let commits_behind = commits_behind.clone();
-        let uncommitted_files = uncommitted_files.clone();
-        Callback::from(move |_| {
+        use_effect_with(volume, move |volume| {
             let volume = volume.clone();
-            let commits_ahead = commits_ahead.clone();
-            let commits_behind = commits_behind.clone();
-            let uncommitted_files = uncommitted_files.clone();
-            wasm_bindgen_futures::spawn_local(async move {
+            let window = gloo_utils::window();
+            let cb = Closure::wrap(Box::new(move |_e: web_sys::Event| {
                 let current_path = gloo_utils::window()
                     .location()
                     .pathname()
                     .unwrap_or_default();
                 if current_path != "/login" {
-                    perform_git_fetch(volume, commits_ahead, commits_behind, uncommitted_files)
-                        .await;
+                    let url = format!("/api/git/{}/sync", volume);
+                    let _ = gloo_utils::window()
+                        .navigator()
+                        .send_beacon_with_opt_str(&url, Some("{}"));
                 }
+            }) as Box<dyn FnMut(web_sys::Event)>);
+            let _ =
+                window.add_event_listener_with_callback("pagehide", cb.as_ref().unchecked_ref());
+            move || {
+                let _ = window
+                    .remove_event_listener_with_callback("pagehide", cb.as_ref().unchecked_ref());
+                drop(cb);
+            }
+        });
+    }
+
+    let trigger_sync = {
+        let volume = current_volume.clone();
+        let sync_status = sync_status.clone();
+        let conflict_state = conflict_state.clone();
+        let show_conflict_modal = show_conflict_modal.clone();
+        Callback::from(move |message: Option<String>| {
+            let volume = volume.clone();
+            let sync_status = sync_status.clone();
+            let conflict_state = conflict_state.clone();
+            let show_conflict_modal = show_conflict_modal.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                perform_git_sync(
+                    volume,
+                    "sync",
+                    message,
+                    sync_status,
+                    conflict_state,
+                    show_conflict_modal,
+                )
+                .await;
             });
         })
     };
@@ -413,35 +403,40 @@ fn layout() -> Html {
         Callback::from(move |val: bool| is_editing.set(val))
     };
 
-    let on_pull_click = {
+    let on_sync_status_click = {
+        let sync_status = sync_status.clone();
+        let show_conflict_modal = show_conflict_modal.clone();
+        let trigger_sync = trigger_sync.clone();
+        Callback::from(move |_| match &*sync_status {
+            SyncStatus::Conflict(_) => show_conflict_modal.set(true),
+            SyncStatus::Error(msg) => {
+                if gloo_dialogs::confirm(&format!("Sync error: {}\n\nRetry sync now?", msg)) {
+                    trigger_sync.emit(None);
+                }
+            }
+            _ => trigger_sync.emit(None),
+        })
+    };
+
+    let on_conflict_resolved = {
+        let show_conflict_modal = show_conflict_modal.clone();
+        let conflict_state = conflict_state.clone();
+        let sync_status = sync_status.clone();
+        let navigator = navigator.clone();
         let volume = current_volume.clone();
-        let refresh = refresh_git_status.clone();
-        Callback::from(move |_| handle_git_action(volume.clone(), "pull", refresh.clone()))
-    };
-
-    let on_push_click = {
-        let volume = current_volume.clone();
-        let refresh = refresh_git_status.clone();
-        Callback::from(move |_| handle_git_action(volume.clone(), "push", refresh.clone()))
-    };
-
-    let on_commit_click = {
-        let show_commit_modal = show_commit_modal.clone();
-        Callback::from(move |_| show_commit_modal.set(true))
-    };
-
-    let on_close_commit_modal = {
-        let show_commit_modal = show_commit_modal.clone();
-        let refresh = refresh_git_status.clone();
         let is_editing = is_editing.clone();
-        Callback::from(move |_| {
-            show_commit_modal.set(false);
-            refresh.emit(());
-            if *is_editing {
-                let timeout = gloo_timers::callback::Timeout::new(20, move || {
-                    focusEditor("code-editor");
-                });
-                timeout.forget();
+        Callback::from(move |resolved_files: Vec<WikiPage>| {
+            show_conflict_modal.set(false);
+            conflict_state.set(None);
+            sync_status.set(SyncStatus::Synced("Conflicts resolved".to_string()));
+            if let Some(first) = resolved_files.first() {
+                if let Some(nav) = &navigator {
+                    nav.push(&Route::Wiki {
+                        volume: volume.clone(),
+                        path: first.path.clone(),
+                    });
+                }
+                is_editing.set(true);
             }
         })
     };
@@ -489,6 +484,7 @@ fn layout() -> Html {
     let is_dark = *theme == "dark";
 
     html! {
+        <ContextProvider<SyncTrigger> context={SyncTrigger(trigger_sync.clone())}>
         <div class="container">
             <Drawer
                 is_open={*is_drawer_open}
@@ -508,21 +504,17 @@ fn layout() -> Html {
             <BottomBar
                 on_toggle_drawer={on_toggle_drawer}
                 on_search={on_search_trigger}
-                on_pull={on_pull_click.clone()}
-                on_push={on_push_click.clone()}
-                on_commit={on_commit_click.clone()}
                 on_edit={on_edit_trigger.clone()}
                 on_home={on_home_click}
                 on_new_file={on_new_file_click}
                 on_theme_toggle={toggle_theme.clone()}
                 is_dark={is_dark}
-                commits_ahead={*commits_ahead}
-                commits_behind={*commits_behind}
-                uncommitted_files={*uncommitted_files}
                 is_drawer_open={*is_drawer_open}
                 on_settings={on_toggle_settings.clone()}
                 on_history={on_toggle_history.clone()}
                 on_copy_link={on_copy_link.clone()}
+                on_sync_status_click={on_sync_status_click}
+                sync_status={(*sync_status).clone()}
                 search_shortcut={shortcuts.search.clone()}
             />
 
@@ -544,9 +536,6 @@ fn layout() -> Html {
                 on_theme_toggle={toggle_theme.clone()}
                 on_settings={on_toggle_settings.clone()}
                 on_history={on_toggle_history.clone()}
-                on_pull={on_pull_click.clone()}
-                on_push={on_push_click.clone()}
-                on_commit={on_commit_click.clone()}
                 on_edit={on_edit_trigger.clone()}
                 on_save={on_save_trigger.clone()}
                 on_copy_link={on_copy_link.clone()}
@@ -572,14 +561,23 @@ fn layout() -> Html {
                 }
             />
 
-            if *show_commit_modal {
-                <CommitModal on_close={on_close_commit_modal} volume={current_volume} />
+            if *show_conflict_modal {
+                if let Some((msg, conflicts)) = &*conflict_state {
+                    <ConflictModal
+                        volume={current_volume.clone()}
+                        message={msg.clone()}
+                        conflicts={conflicts.clone()}
+                        on_close={let show_conflict_modal = show_conflict_modal.clone(); move |_| show_conflict_modal.set(false)}
+                        on_resolved={on_conflict_resolved}
+                    />
+                }
             }
 
             if *show_settings_modal {
                 <SettingsModal on_close={on_close_settings} on_save_shortcuts={on_save_shortcuts} />
             }
         </div>
+        </ContextProvider<SyncTrigger>>
     }
 }
 
@@ -636,7 +634,7 @@ enum ViewMode {
 #[function_component(WikiViewer)]
 fn wiki_viewer(props: &WikiViewerProps) -> Html {
     let view_mode = use_state(|| ViewMode::Loading);
-    let is_uncommitted = use_state(|| false);
+    let sync_trigger = use_context::<SyncTrigger>();
 
     // We use the prop to control editing state
     let is_editing = props.is_editing;
@@ -697,30 +695,6 @@ fn wiki_viewer(props: &WikiViewerProps) -> Html {
             });
             || ()
         });
-    }
-
-    // Effect to fetch git status for the current file
-    {
-        let volume = volume.clone();
-        let path = path.clone();
-        let is_uncommitted = is_uncommitted.clone();
-        use_effect_with(
-            (volume.clone(), path.clone(), is_editing),
-            move |(volume, path, _is_editing)| {
-                let volume = volume.clone();
-                let path = path.clone();
-                let is_uncommitted = is_uncommitted.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    let url = format!("/api/git/{}/status", volume);
-                    if let Ok(resp) = Request::get(&url).send().await {
-                        if let Ok(status) = resp.json::<GitStatusResponse>().await {
-                            is_uncommitted.set(status.files.iter().any(|f| f.path == path));
-                        }
-                    }
-                });
-                || ()
-            },
-        );
     }
 
     // Effect to trigger diagram rendering when content changes or editing ends
@@ -808,12 +782,14 @@ fn wiki_viewer(props: &WikiViewerProps) -> Html {
         let volume = volume.clone();
         let view_mode = view_mode.clone();
         let on_edit_toggle = on_edit_toggle.clone();
+        let sync_trigger = sync_trigger.clone();
 
         Callback::from(move |new_content: String| {
             let path = path.clone();
             let volume = volume.clone();
             let view_mode = view_mode.clone();
             let on_edit_toggle = on_edit_toggle.clone();
+            let sync_trigger = sync_trigger.clone();
 
             wasm_bindgen_futures::spawn_local(async move {
                 let page = WikiPage {
@@ -859,6 +835,9 @@ fn wiki_viewer(props: &WikiViewerProps) -> Html {
                             content: new_content.clone(),
                         }));
                         on_edit_toggle.emit(false);
+                        if let Some(ref trigger) = sync_trigger {
+                            trigger.0.emit(Some(format!("Save {}", path)));
+                        }
                     } else {
                         web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
                             "PUT request failed with status: {}",
@@ -909,9 +888,6 @@ fn wiki_viewer(props: &WikiViewerProps) -> Html {
                         <div class="toolbar">
                             <span class="path">
                                 { &display_path }
-                                if *is_uncommitted {
-                                    <span class="badge bg-accent ml-2">{ "Draft" }</span>
-                                }
                             </span>
                             <div class="toolbar-controls">
                                 <button class="btn" onclick={let on_edit_toggle = on_edit_toggle.clone(); move |_| on_edit_toggle.emit(false)} aria-label="Cancel editing">{ "Cancel" }</button>
@@ -967,9 +943,6 @@ fn wiki_viewer(props: &WikiViewerProps) -> Html {
                         <div class="toolbar">
                             <span class="path">
                                 { &display_path }
-                                if *is_uncommitted {
-                                    <span class="badge bg-accent ml-2">{ "Draft" }</span>
-                                }
                             </span>
                             <div class="toolbar-controls">
                                 <button class="btn" onclick={on_edit_click} aria-label={format!("Edit page {}", &path)}>{ "Edit" }</button>
@@ -1186,8 +1159,10 @@ fn editor(props: &EditorProps) -> Html {
         e.prevent_default();
     });
 
+    let sync_trigger = use_context::<SyncTrigger>();
     let ondrop = {
         let volume = volume.clone();
+        let sync_trigger = sync_trigger.clone();
         Callback::from(move |e: web_sys::DragEvent| {
             e.prevent_default();
             if let Some(dt) = e.data_transfer() {
@@ -1196,6 +1171,7 @@ fn editor(props: &EditorProps) -> Html {
                         if let Some(file) = files.item(0) {
                             let filename = file.name();
                             let volume_clone = volume.clone();
+                            let sync_trigger = sync_trigger.clone();
                             wasm_bindgen_futures::spawn_local(async move {
                                 let url = format!(
                                     "/api/upload/{}/assets/images/{}",
@@ -1219,6 +1195,12 @@ fn editor(props: &EditorProps) -> Html {
                                         let markdown_image =
                                             format!("![{}](assets/images/{})", filename, filename);
                                         insertTextAtCursor("code-editor", &markdown_image);
+                                        if let Some(ref trigger) = sync_trigger {
+                                            trigger.0.emit(Some(format!(
+                                                "Upload assets/images/{}",
+                                                filename
+                                            )));
+                                        }
                                     }
                                     Ok(resp) => {
                                         gloo_dialogs::alert(&format!(

@@ -572,7 +572,21 @@ fn build_file_tree(root: &PathBuf, current: &PathBuf) -> Vec<FileNode> {
     nodes
 }
 
-async fn logout_handler(session: tower_sessions::Session) -> impl IntoResponse {
+async fn logout_handler(
+    State(state): State<Arc<AppState>>,
+    session: tower_sessions::Session,
+) -> impl IntoResponse {
+    for git_state in state.git_states.values() {
+        let _ = git::sync_repo(
+            git_state,
+            common::SyncRequest {
+                message: Some("Auto-sync on logout".to_string()),
+                ..Default::default()
+            },
+            true,
+        )
+        .await;
+    }
     let _ = session.flush().await;
     StatusCode::OK
 }

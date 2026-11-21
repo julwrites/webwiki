@@ -35,8 +35,16 @@ pub async fn login(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
-    let username_match: bool = payload.username.as_bytes().ct_eq(expected_username.as_bytes()).into();
-    let password_match: bool = payload.password.as_bytes().ct_eq(expected_password.as_bytes()).into();
+    let username_match: bool = payload
+        .username
+        .as_bytes()
+        .ct_eq(expected_username.as_bytes())
+        .into();
+    let password_match: bool = payload
+        .password
+        .as_bytes()
+        .ct_eq(expected_password.as_bytes())
+        .into();
 
     if username_match && password_match {
         // For single user mode, we grant 'rw' to all configured volumes

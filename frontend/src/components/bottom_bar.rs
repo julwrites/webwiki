@@ -1,16 +1,21 @@
 use crate::components::icons::{
-    IconCopy, IconDownload, IconGitCommit, IconHome, IconMenu, IconMoon, IconPlus, IconSearch,
-    IconSettings, IconSun, IconUpload,
+    IconCopy, IconHome, IconMenu, IconMoon, IconPlus, IconSearch, IconSettings, IconSun,
 };
 use yew::prelude::*;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum SyncStatus {
+    Idle,
+    Syncing,
+    Synced(String),
+    Error(String),
+    Conflict(usize),
+}
 
 #[derive(Properties, PartialEq)]
 pub struct BottomBarProps {
     pub on_toggle_drawer: Callback<()>,
     pub on_search: Callback<()>,
-    pub on_pull: Callback<()>,
-    pub on_push: Callback<()>,
-    pub on_commit: Callback<()>,
     pub on_edit: Callback<()>,
     pub on_home: Callback<()>,
     pub on_new_file: Callback<()>,
@@ -18,10 +23,9 @@ pub struct BottomBarProps {
     pub on_settings: Callback<()>,
     pub on_history: Callback<()>,
     pub on_copy_link: Callback<()>,
+    pub on_sync_status_click: Callback<()>,
+    pub sync_status: SyncStatus,
     pub is_dark: bool,
-    pub commits_ahead: usize,
-    pub commits_behind: usize,
-    pub uncommitted_files: usize,
     pub is_drawer_open: bool,
     pub search_shortcut: String,
 }
@@ -30,25 +34,31 @@ pub struct BottomBarProps {
 pub fn bottom_bar(props: &BottomBarProps) -> Html {
     let on_toggle = props.on_toggle_drawer.clone();
     let on_search = props.on_search.clone();
-    let on_pull = props.on_pull.clone();
-    let on_push = props.on_push.clone();
-    let on_commit = props.on_commit.clone();
     let on_home = props.on_home.clone();
     let on_new_file = props.on_new_file.clone();
     let on_theme_toggle = props.on_theme_toggle.clone();
+    let on_sync_status_click = props.on_sync_status_click.clone();
     let search_label = format!("Search files ({})", props.search_shortcut);
     let search_text = format!("Search files... ({})", props.search_shortcut);
 
-    let is_git_menu_open = use_state(|| false);
-
-    let toggle_git_menu = {
-        let is_git_menu_open = is_git_menu_open.clone();
-        Callback::from(move |_| is_git_menu_open.set(!*is_git_menu_open))
-    };
-
-    let close_git_menu = {
-        let is_git_menu_open = is_git_menu_open.clone();
-        Callback::from(move |_: ()| is_git_menu_open.set(false))
+    let (status_class, status_label, status_title) = match &props.sync_status {
+        SyncStatus::Idle => ("idle", "Sync".to_string(), "Auto-sync enabled".to_string()),
+        SyncStatus::Syncing => (
+            "syncing",
+            "Syncing...".to_string(),
+            "Syncing with remote...".to_string(),
+        ),
+        SyncStatus::Synced(msg) => ("synced", "Synced".to_string(), msg.clone()),
+        SyncStatus::Error(msg) => (
+            "error",
+            "Sync Error".to_string(),
+            format!("Sync failed: {}", msg),
+        ),
+        SyncStatus::Conflict(count) => (
+            "conflict",
+            format!("Conflict ({})", count),
+            "Merge conflict detected — click to resolve".to_string(),
+        ),
     };
 
     html! {
@@ -79,91 +89,19 @@ pub fn bottom_bar(props: &BottomBarProps) -> Html {
                 <IconPlus />
             </button>
 
-            // Git Controls Group (Responsive)
-            <div class="git-menu-container">
-                // Desktop: Show individual buttons
-                <div class="desktop-git-controls">
-                    <button class="bottom-bar-btn" onclick={move |_| on_pull.emit(())} title="Pull" aria-label={if props.commits_behind > 0 { format!("Pull ({} pending)", props.commits_behind) } else { "Pull".to_string() }}>
-                        <IconDownload />
-                        if props.commits_behind > 0 {
-                            <span class="badge">{ props.commits_behind }</span>
-                        }
-                    </button>
-                    <button class="bottom-bar-btn" onclick={move |_| on_commit.emit(())} title="Commit" aria-label={if props.uncommitted_files > 0 { format!("Commit ({} uncommitted files)", props.uncommitted_files) } else { "Commit".to_string() }}>
-                        <IconGitCommit />
-                        if props.uncommitted_files > 0 {
-                            <span class="badge bg-accent">{ props.uncommitted_files }</span>
-                        }
-                    </button>
-                    <button class="bottom-bar-btn" onclick={move |_| on_push.emit(())} title="Push" aria-label={if props.commits_ahead > 0 { format!("Push ({} pending)", props.commits_ahead) } else { "Push".to_string() }}>
-                        <IconUpload />
-                        if props.commits_ahead > 0 {
-                            <span class="badge">{ props.commits_ahead }</span>
-                        }
-                    </button>
-                </div>
+            // Sync Status Indicator
+            <button
+                class={classes!("bottom-bar-btn", "sync-status-btn", status_class)}
+                onclick={move |_| on_sync_status_click.emit(())}
+                title={status_title.clone()}
+                aria-label={status_title}
+            >
+                <span class={classes!("sync-dot", status_class)} />
+                <span class="sync-label">{ status_label }</span>
+            </button>
 
-                // Mobile: Show Menu Toggle
-                <button
-                    class={classes!("bottom-bar-btn", "mobile-git-toggle", if *is_git_menu_open { "active" } else { "" })}
-                    onclick={toggle_git_menu}
-                    title="Git Actions" aria-label={if props.commits_ahead > 0 || props.commits_behind > 0 || props.uncommitted_files > 0 { "Git Actions (Attention required)" } else { "Git Actions" }}
-                    aria-expanded={(*is_git_menu_open).to_string()}
-                >
-                    <IconGitCommit />
-                    if props.commits_ahead > 0 || props.commits_behind > 0 || props.uncommitted_files > 0 {
-                        <span class="badge">{"!"}</span>
-                    }
-                </button>
-
-                // Mobile Menu Popup
-                if *is_git_menu_open {
-                    <>
-                        <div
-                            class="menu-backdrop fixed inset-0 z-dropdown cursor-default"
-                            onclick={let close = close_git_menu.clone(); move |_| close.emit(())}
-                        />
-                        <div class="git-menu-popup">
-                            <button onclick={
-                                let on_pull = props.on_pull.clone();
-                                let close = close_git_menu.clone();
-                                move |_| { on_pull.emit(()); close.emit(()); }
-                            } title="Pull" aria-label={if props.commits_behind > 0 { format!("Pull ({} pending)", props.commits_behind) } else { "Pull".to_string() }}>
-                                <IconDownload />
-                                <span>{"Pull"}</span>
-                                if props.commits_behind > 0 {
-                                    <span class="badge ml-auto">{ props.commits_behind }</span>
-                                }
-                            </button>
-                            <button onclick={
-                                let on_commit = props.on_commit.clone();
-                                let close = close_git_menu.clone();
-                                move |_| { on_commit.emit(()); close.emit(()); }
-                            } title="Commit" aria-label={if props.uncommitted_files > 0 { format!("Commit ({} uncommitted files)", props.uncommitted_files) } else { "Commit".to_string() }}>
-                                <IconGitCommit />
-                                <span>{"Commit"}</span>
-                                if props.uncommitted_files > 0 {
-                                    <span class="badge ml-auto">{ props.uncommitted_files }</span>
-                                }
-                            </button>
-                            <button onclick={
-                                let on_push = props.on_push.clone();
-                                let close = close_git_menu.clone();
-                                move |_| { on_push.emit(()); close.emit(()); }
-                            } title="Push" aria-label={if props.commits_ahead > 0 { format!("Push ({} pending)", props.commits_ahead) } else { "Push".to_string() }}>
-                                <IconUpload />
-                                <span>{"Push"}</span>
-                                if props.commits_ahead > 0 {
-                                    <span class="badge ml-auto">{ props.commits_ahead }</span>
-                                }
-                            </button>
-                        </div>
-                    </>
-                }
-            </div>
-
-            // Edit Action
-             <button class="bottom-bar-btn" onclick={let on_copy_link = props.on_copy_link.clone(); move |_| on_copy_link.emit(())} title="Copy Link" aria-label="Copy Link">
+            // Copy Link
+            <button class="bottom-bar-btn" onclick={let on_copy_link = props.on_copy_link.clone(); move |_| on_copy_link.emit(())} title="Copy Link" aria-label="Copy Link">
                 <IconCopy />
             </button>
 
@@ -173,7 +111,7 @@ pub fn bottom_bar(props: &BottomBarProps) -> Html {
             </button>
 
             // Theme Toggle
-             <button class="bottom-bar-btn" onclick={move |_| on_theme_toggle.emit(())} title="Toggle Theme" aria-label="Toggle Theme" aria-pressed={props.is_dark.to_string()}>
+            <button class="bottom-bar-btn" onclick={move |_| on_theme_toggle.emit(())} title="Toggle Theme" aria-label="Toggle Theme" aria-pressed={props.is_dark.to_string()}>
                 if props.is_dark {
                     <IconSun />
                 } else {

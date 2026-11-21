@@ -47,6 +47,48 @@ pub struct RestoreRequest {
     pub files: Vec<String>,
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Default)]
+pub struct SyncRequest {
+    pub author_name: Option<String>,
+    pub author_email: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ConflictFile {
+    pub path: String,
+    pub local_content: String,
+    pub remote_content: String,
+    pub diff: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct SyncResponse {
+    pub synced: bool,
+    pub message: String,
+    pub conflicts: Vec<ConflictFile>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictResolution {
+    Ours,
+    Theirs,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct ResolveConflictRequest {
+    pub resolutions: HashMap<String, ConflictResolution>,
+    pub author_name: Option<String>,
+    pub author_email: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ResolveConflictResponse {
+    pub resolved_files: Vec<WikiPage>,
+    pub message: String,
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 pub struct RenameRequest {
     pub new_path: String,

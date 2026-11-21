@@ -10,6 +10,9 @@ use yew_router::prelude::*;
 
 use common::RenameRequest;
 
+#[derive(Clone, PartialEq)]
+pub struct SyncTrigger(pub Callback<Option<String>>);
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Shortcuts {
@@ -57,7 +60,7 @@ impl Shortcuts {
             .redo
             .split(',')
             .map(|part| part.trim())
-            .filter(|part| !part.is_empty() && part.to_ascii_lowercase() != "r")
+            .filter(|part| !part.is_empty() && !part.eq_ignore_ascii_case("r"))
             .collect();
         let new_redo = if cleaned_redo.is_empty() {
             "<Ctrl+r>".to_string()
@@ -629,6 +632,7 @@ pub fn use_key_handler(props: KeyHandlerProps) {
 #[hook]
 pub fn use_rename_file(current_volume: String, current_path: String) -> Callback<()> {
     let navigator = use_navigator();
+    let sync_trigger = use_context::<SyncTrigger>();
 
     Callback::from(move |_| {
         if let Some(raw_new_path) =
@@ -639,6 +643,7 @@ pub fn use_rename_file(current_volume: String, current_path: String) -> Callback
                 let path = current_path.clone();
                 let volume = current_volume.clone();
                 let navigator = navigator.clone();
+                let sync_trigger = sync_trigger.clone();
                 wasm_bindgen_futures::spawn_local(async move {
                     let url = format!("/api/rename/{}/{}", volume, path);
                     let payload = RenameRequest {
@@ -656,6 +661,11 @@ pub fn use_rename_file(current_volume: String, current_path: String) -> Callback
                             }
                         }
                         Ok(r) if r.ok() => {
+                            if let Some(ref trigger) = sync_trigger {
+                                trigger
+                                    .0
+                                    .emit(Some(format!("Rename {} to {}", path, new_path)));
+                            }
                             if let Some(nav) = navigator {
                                 nav.push(&Route::Wiki {
                                     volume,
@@ -677,6 +687,9 @@ pub fn use_rename_file(current_volume: String, current_path: String) -> Callback
 
 #[hook]
 pub fn use_delete_file(current_volume: String, current_path: String) -> Callback<()> {
+    let navigator = use_navigator();
+    let sync_trigger = use_context::<SyncTrigger>();
+
     Callback::from(move |_| {
         if gloo_dialogs::confirm(&format!(
             "Are you sure you want to delete {}?",
@@ -684,6 +697,8 @@ pub fn use_delete_file(current_volume: String, current_path: String) -> Callback
         )) {
             let path = current_path.clone();
             let volume = current_volume.clone();
+            let navigator = navigator.clone();
+            let sync_trigger = sync_trigger.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let url = format!("/api/wiki/{}/{}", volume, path);
                 let resp = Request::delete(&url).send().await;
@@ -698,9 +713,16 @@ pub fn use_delete_file(current_volume: String, current_path: String) -> Callback
                         }
                     }
                     Ok(r) if r.ok() => {
-                        let _ = gloo_utils::window()
-                            .location()
-                            .set_href(&format!("/wiki/{}", volume));
+                        if let Some(ref trigger) = sync_trigger {
+                            trigger.0.emit(Some(format!("Delete {}", path)));
+                        }
+                        if let Some(nav) = navigator {
+                            nav.push(&Route::Home);
+                        } else {
+                            let _ = gloo_utils::window()
+                                .location()
+                                .set_href(&format!("/wiki/{}", volume));
+                        }
                     }
                     Ok(r) => {
                         let text = r.text().await.unwrap_or_default();

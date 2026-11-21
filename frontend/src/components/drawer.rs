@@ -28,6 +28,7 @@ pub fn drawer(props: &DrawerProps) -> Html {
     let on_new_file = Callback::from(move |_| create_file.emit(()));
 
     let file_input_ref = use_node_ref();
+    let sync_trigger = use_context::<crate::hooks::SyncTrigger>();
 
     let on_upload_click = {
         let file_input_ref = file_input_ref.clone();
@@ -40,12 +41,14 @@ pub fn drawer(props: &DrawerProps) -> Html {
 
     let on_file_change = {
         let current_volume = current_volume.clone();
+        let sync_trigger = sync_trigger.clone();
         Callback::from(move |e: Event| {
             let input: HtmlInputElement = e.target_unchecked_into();
             if let Some(files) = input.files() {
                 if let Some(file) = files.item(0) {
                     let file_name = file.name();
                     let volume = current_volume.clone();
+                    let sync_trigger = sync_trigger.clone();
 
                     wasm_bindgen_futures::spawn_local(async move {
                         let path = format!("assets/images/{}", file_name);
@@ -63,6 +66,9 @@ pub fn drawer(props: &DrawerProps) -> Html {
 
                         match resp {
                             Ok(r) if r.ok() => {
+                                if let Some(ref trigger) = sync_trigger {
+                                    trigger.0.emit(Some(format!("Upload {}", path)));
+                                }
                                 gloo_dialogs::alert(&format!("Successfully uploaded to {}", path));
                             }
                             Ok(r) => {
