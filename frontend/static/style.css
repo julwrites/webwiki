@@ -260,6 +260,10 @@ body {
     padding-bottom: calc(var(--bottom-bar-height) + 2rem);
     /* Space for bottom bar */
     overflow-y: auto;
+    overflow-x: hidden;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
     background-color: var(--color-canvas-default);
     -webkit-overflow-scrolling: touch;
 }
@@ -705,11 +709,28 @@ body {
 /* Minimal Markdown Styles */
 .markdown-body {
     line-height: 1.6;
+    width: 100%;
     max-width: 800px;
+    min-width: 0;
+    box-sizing: border-box;
     font-size: 16px;
     color: var(--color-fg-default);
     margin: 0 auto;
+    overflow-wrap: break-word;
+    word-wrap: break-word;
     /* Center content */
+}
+
+.markdown-body > div {
+    max-width: 100%;
+    min-width: 0;
+}
+
+.markdown-body img,
+.markdown-body svg,
+.markdown-body video {
+    max-width: 100%;
+    height: auto;
 }
 
 .markdown-body h1,
@@ -721,6 +742,7 @@ body {
 .markdown-body a {
     color: var(--color-accent-fg);
     text-decoration: none;
+    overflow-wrap: anywhere;
 }
 
 .markdown-body a:hover {
@@ -729,7 +751,10 @@ body {
 
 .markdown-body pre {
     padding: 16px;
-    overflow: auto;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
     background-color: var(--color-canvas-subtle);
     border-radius: 6px;
 }
@@ -738,18 +763,23 @@ body {
     padding: .2em .4em;
     background-color: var(--color-neutral-muted);
     border-radius: 6px;
-    font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace;
+    font-family: var(--font-mono);
+    overflow-wrap: anywhere;
 }
 
 .markdown-body pre code {
     padding: 0;
     background: transparent;
+    overflow-wrap: normal;
 }
 
 .markdown-body table {
     display: block;
     width: 100%;
-    overflow: auto;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
     border-collapse: collapse;
 }
 
@@ -840,6 +870,8 @@ textarea:focus {
     display: flex;
     flex-direction: column;
     flex: 1;
+    width: 100%;
+    min-width: 0;
     min-height: 0;
 }
 
