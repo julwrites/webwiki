@@ -1,13 +1,47 @@
 use common::FileNode;
 use gloo_net::http::Request;
+use gloo_storage::Storage;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlInputElement, KeyboardEvent, MouseEvent};
 use yew::prelude::*;
 use yew_router::prelude::*;
 
+use crate::components::mobile_header::format_page_title;
 use crate::hooks::{use_create_file, Shortcuts};
 use crate::Route;
 use common::SearchResult;
+
+const RECENT_NOTES_KEY: &str = "webwiki_recent_notes";
+const MAX_RECENT_NOTES: usize = 10;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecentNote {
+    pub volume: String,
+    pub path: String,
+}
+
+pub fn record_recent_note(volume: &str, path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    let mut recents: Vec<RecentNote> =
+        gloo_storage::LocalStorage::get(RECENT_NOTES_KEY).unwrap_or_default();
+    recents.retain(|r| !(r.volume == volume && r.path == path));
+    recents.insert(
+        0,
+        RecentNote {
+            volume: volume.to_string(),
+            path: path.to_string(),
+        },
+    );
+    recents.truncate(MAX_RECENT_NOTES);
+    let _ = gloo_storage::LocalStorage::set(RECENT_NOTES_KEY, &recents);
+}
+
+fn load_recent_notes() -> Vec<RecentNote> {
+    gloo_storage::LocalStorage::get(RECENT_NOTES_KEY).unwrap_or_default()
+}
 
 fn is_fuzzy_match(text: &str, query: &str) -> bool {
     let mut query_chars = query.chars().peekable();
@@ -42,6 +76,8 @@ pub struct Props {
     pub current_volume: String,
     pub current_path: String,
     pub shortcuts: Shortcuts,
+    #[prop_or(false)]
+    pub is_mobile: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -235,6 +271,8 @@ pub fn command_palette(props: &Props) -> Html {
         let file_list = file_list.clone();
         let volumes_list = volumes_list.clone();
         let current_volume = props.current_volume.clone();
+        let is_mobile = props.is_mobile;
+        let is_open = props.is_open;
 
         use_memo(
             (
@@ -243,10 +281,49 @@ pub fn command_palette(props: &Props) -> Html {
                 (*file_list).clone(),
                 (*volumes_list).clone(),
                 current_volume,
+                is_mobile,
+                is_open,
             ),
-            move |(q, results, files, vols, volume)| {
+            move |(q, results, files, vols, volume, is_mobile, _is_open)| {
                 let mut items = Vec::new();
                 let q_lower = q.to_lowercase();
+
+                // On mobile with empty query, surface Recent Notes immediately (no desktop command dump)
+                if *is_mobile && q.trim().is_empty() {
+                    let recents = load_recent_notes();
+                    if !recents.is_empty() {
+                        for r in recents {
+                            let (title, folder) = format_page_title(&r.path);
+                            let desc = match (&r.volume[..], folder) {
+                                ("default", Some(f)) => format!("Recent · {}", f),
+                                ("default", None) => "Recent".to_string(),
+                                (v, Some(f)) => format!("Recent · {} / {}", v, f),
+                                (v, None) => format!("Recent · {}", v),
+                            };
+                            items.push(CommandItem {
+                                title,
+                                description: desc,
+                                command_type: CommandType::Navigation(Route::Wiki {
+                                    volume: r.volume,
+                                    path: r.path,
+                                }),
+                            });
+                        }
+                        return items;
+                    }
+                    for file_path in files.iter().take(12) {
+                        let (title, folder) = format_page_title(file_path);
+                        items.push(CommandItem {
+                            title,
+                            description: folder.unwrap_or_else(|| format!("File in {}", volume)),
+                            command_type: CommandType::Navigation(Route::Wiki {
+                                volume: volume.clone(),
+                                path: file_path.clone(),
+                            }),
+                        });
+                    }
+                    return items;
+                }
 
                 // 1. Static commands
                 for cmd in static_commands.iter() {
@@ -486,15 +563,23 @@ pub fn command_palette(props: &Props) -> Html {
     let on_close = props.on_close.clone();
 
     html! {
-        <div class="command-palette-overlay" onclick={move |_| on_close.emit(())}>
-            <div class={classes!("command-palette-modal", "bottom-sheet")} onclick={|e: MouseEvent| e.stop_propagation()}>
+        <div
+            class="command-palette-overlay"
+            style={if props.is_mobile { "padding-bottom: calc(var(--kb-inset) + var(--safe-bottom));" } else { "" }}
+            onclick={move |_| on_close.emit(())}
+        >
+            <div
+                class={classes!("command-palette-modal", "bottom-sheet")}
+                style={if props.is_mobile { "max-height: calc(var(--vvh) - var(--safe-top) - 24px);" } else { "" }}
+                onclick={|e: MouseEvent| e.stop_propagation()}
+            >
                 <div class="command-palette-handle"></div>
                 <input
                     ref={input_ref}
                     id="command-palette-input"
-                    type="text"
+                    type="search"
                     class="command-palette-input"
-                    placeholder="Type a command or search..."
+                    placeholder={if props.is_mobile { "Search notes..." } else { "Type a command or search..." }}
                     aria-label="Command palette input"
                     role="combobox"
                     aria-expanded="true"
@@ -537,11 +622,13 @@ pub fn command_palette(props: &Props) -> Html {
                         <div class="command-palette-empty">{"No results found"}</div>
                     }
                 </div>
-                <div class="command-palette-hint flex justify-between p-2 text-sm text-muted border-t">
-                    <span>{"Pro Tip: "}<code>{ &props.shortcuts.search }</code>{" Search"}</span>
-                    <span><code>{ &props.shortcuts.edit }</code>{" Edit"}</span>
-                    <span><code>{ &props.shortcuts.save }</code>{" Save"}</span>
-                </div>
+                if !props.is_mobile {
+                    <div class="command-palette-hint flex justify-between p-2 text-sm text-muted border-t">
+                        <span>{"Pro Tip: "}<code>{ &props.shortcuts.search }</code>{" Search"}</span>
+                        <span><code>{ &props.shortcuts.edit }</code>{" Edit"}</span>
+                        <span><code>{ &props.shortcuts.save }</code>{" Save"}</span>
+                    </div>
+                }
             </div>
         </div>
     }

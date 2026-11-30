@@ -4,7 +4,7 @@
 // instanceof error that breaks EditorState.create().
 import { EditorState, EditorSelection, Compartment } from "https://esm.sh/@codemirror/state@6.6.0";
 import { EditorView, keymap, lineNumbers, drawSelection, dropCursor } from "https://esm.sh/@codemirror/view@6.43.1?deps=@codemirror/state@6.6.0";
-import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from "https://esm.sh/@codemirror/commands@6.5.0?deps=@codemirror/state@6.6.0,@codemirror/view@6.43.1";
+import { defaultKeymap, history, historyKeymap, indentWithTab, indentMore, indentLess, undo, redo } from "https://esm.sh/@codemirror/commands@6.5.0?deps=@codemirror/state@6.6.0,@codemirror/view@6.43.1";
 import { markdown } from "https://esm.sh/@codemirror/lang-markdown@6.2.5?deps=@codemirror/state@6.6.0,@codemirror/view@6.43.1";
 import { vim, Vim, getCM } from "https://esm.sh/@replit/codemirror-vim@6.2.1?deps=@codemirror/state@6.6.0,@codemirror/view@6.43.1";
 import { syntaxHighlighting, HighlightStyle } from "https://esm.sh/@codemirror/language@6.10.1?deps=@codemirror/state@6.6.0,@codemirror/view@6.43.1";
@@ -906,26 +906,36 @@ window.setupEditor = function(elementId, initialContent, onSaveCallback, vimMode
     const shortcuts = loadConfiguredShortcuts();
 
     let extensions = [
-        lineNumbers(),
+        ...(isMobile ? [] : [lineNumbers()]),
         history(),
         drawSelection(),
         dropCursor(),
         markdown(),
         syntaxHighlighting(customHighlightStyle),
         EditorView.lineWrapping,
-        EditorView.contentAttributes.of({
-            spellcheck: "false",
-            autocorrect: "off",
-            autocapitalize: "off",
-            "data-enable-grammarly": "false",
-            "data-gramm": "false"
-        }),
+        EditorView.contentAttributes.of(
+            isMobile && !vimMode
+                ? {
+                    spellcheck: "true",
+                    autocorrect: "on",
+                    autocapitalize: "sentences",
+                    "data-enable-grammarly": "false",
+                    "data-gramm": "false"
+                }
+                : {
+                    spellcheck: "false",
+                    autocorrect: "off",
+                    autocapitalize: "off",
+                    "data-enable-grammarly": "false",
+                    "data-gramm": "false"
+                }
+        ),
         EditorView.theme({
             "&": { 
                 height: "100%",
                 flex: "1",
                 fontFamily: "'Fira Code', ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace",
-                fontSize: "15px",
+                fontSize: isMobile ? "16px" : "15px",
                 lineHeight: "1.6",
                 backgroundColor: "var(--color-canvas-default)",
                 color: "var(--color-fg-default)"
@@ -1180,8 +1190,72 @@ window.renderDrawio = function(elementId, xmlContent) {
     }
 };
 
+window.toggleLinePrefix = function(elementId, prefix) {
+    let view = views[elementId];
+    if (!view) {
+        let el = document.getElementById(elementId);
+        if (!el) return;
+        let start = el.selectionStart || 0;
+        let val = el.value || "";
+        let lineStart = val.lastIndexOf("\n", start - 1) + 1;
+        if (val.slice(lineStart).startsWith(prefix)) {
+            el.value = val.slice(0, lineStart) + val.slice(lineStart + prefix.length);
+            el.selectionStart = el.selectionEnd = Math.max(lineStart, start - prefix.length);
+        } else {
+            el.value = val.slice(0, lineStart) + prefix + val.slice(lineStart);
+            el.selectionStart = el.selectionEnd = start + prefix.length;
+        }
+        el.focus();
+        return;
+    }
+    let state = view.state;
+    let line = state.doc.lineAt(state.selection.main.head);
+    let text = line.text;
+    let leadingSpaces = text.match(/^(\s*)/)[1];
+    let rest = text.slice(leadingSpaces.length);
+    if (rest.startsWith(prefix)) {
+        view.dispatch({
+            changes: {
+                from: line.from + leadingSpaces.length,
+                to: line.from + leadingSpaces.length + prefix.length,
+                insert: ""
+            }
+        });
+    } else {
+        view.dispatch({
+            changes: {
+                from: line.from + leadingSpaces.length,
+                to: line.from + leadingSpaces.length,
+                insert: prefix
+            }
+        });
+    }
+    view.focus();
+};
+
+window.indentSelection = function(elementId) {
+    let view = views[elementId];
+    if (view) {
+        indentMore(view);
+        view.focus();
+    }
+};
+
+window.outdentSelection = function(elementId) {
+    let view = views[elementId];
+    if (view) {
+        indentLess(view);
+        view.focus();
+    }
+};
+
 if (Array.isArray(window._pendingSetupEditor)) {
     const args = window._pendingSetupEditor;
     window._pendingSetupEditor = null;
+    // Preserve any edits typed into the fallback textarea before CM6 finished loading
+    const fallbackEl = document.getElementById(args[0]);
+    if (fallbackEl && fallbackEl.value && fallbackEl.value !== args[1]) {
+        args[1] = fallbackEl.value;
+    }
     window.setupEditor(...args);
 }

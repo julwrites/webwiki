@@ -94,6 +94,11 @@ pub struct RenameRequest {
     pub new_path: String,
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
+pub struct AppendRequest {
+    pub content: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HistoryEntry {
     pub commit_hash: String,

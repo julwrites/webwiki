@@ -11,7 +11,7 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
-use common::{FileNode, RenameRequest, WikiPage};
+use common::{AppendRequest, FileNode, RenameRequest, WikiPage};
 use git::{git_routes, GitState};
 use std::collections::HashMap;
 use std::{path::PathBuf, sync::Arc};
@@ -82,22 +82,23 @@ pub fn app_with_session_store<S: tower_sessions::SessionStore + Clone>(
         .with_expiry(tower_sessions::Expiry::OnSessionEnd)
         .with_always_save(true);
 
+    // Write-protected routes (require 'w' permission on {volume})
+    let write_protected_router = Router::new()
+        .route("/wiki/{volume}/{*path}", put(write_page))
+        .route("/wiki/{volume}/{*path}", delete(delete_page))
+        .route("/append/{volume}/{*path}", post(append_page))
+        .route("/rename/{volume}/{*path}", post(rename_page))
+        .route("/upload/{volume}/{*path}", post(upload_file))
+        .nest("/git/{volume}", git_routes().with_state(state.clone()))
+        .layer(middleware::from_fn(auth::require_write_access));
+
     // API Router
     let protected_router = Router::new()
         .route("/logout", post(logout_handler))
         .route("/wiki/{volume}/{*path}", get(read_page))
-        .route("/wiki/{volume}/{*path}", put(write_page))
-        .route("/wiki/{volume}/{*path}", delete(delete_page))
-        .route("/rename/{volume}/{*path}", post(rename_page))
-        .route("/upload/{volume}/{*path}", post(upload_file))
         .route("/tree", get(get_tree))
         .route("/search", get(search_handler))
-        .nest(
-            "/git/{volume}",
-            git_routes()
-                .with_state(state.clone())
-                .layer(middleware::from_fn(auth::require_write_access)),
-        )
+        .merge(write_protected_router)
         .layer(middleware::from_fn(auth::require_auth));
 
     let api_router = Router::new()
@@ -317,6 +318,27 @@ async fn read_page(
     }
 }
 
+async fn atomic_write_file(file_path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    if let Some(parent) = file_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let file_name = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("page");
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = file_path.with_file_name(format!(".{}.{}.tmp", file_name, unique));
+    tokio::fs::write(&tmp_path, content).await?;
+    if let Err(e) = tokio::fs::rename(&tmp_path, file_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(e);
+    }
+    Ok(())
+}
+
 async fn write_page(
     State(state): State<Arc<AppState>>,
     Path((volume, path)): Path<(String, String)>,
@@ -338,19 +360,80 @@ async fn write_page(
         return (StatusCode::FORBIDDEN, "Access denied").into_response();
     }
 
-    // Ensure parent directory exists
-    if let Some(parent) = file_path.parent() {
-        if tokio::fs::create_dir_all(parent).await.is_err() {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to create directory",
-            )
-                .into_response();
-        }
+    // Serialize writes against git::sync_repo so checkout_head(force) cannot race with saves
+    let git_state = state.git_states.get(&volume).cloned();
+    let _write_guard = match git_state.as_ref() {
+        Some(gs) => Some(gs.write_lock.lock().await),
+        None => None,
+    };
+
+    match atomic_write_file(&file_path, &payload.content).await {
+        Ok(_) => (StatusCode::OK, "Saved").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn append_page(
+    State(state): State<Arc<AppState>>,
+    Path((volume, path)): Path<(String, String)>,
+    Json(payload): Json<AppendRequest>,
+) -> impl IntoResponse {
+    let wiki_path = match state.volumes.get(&volume) {
+        Some(p) => p,
+        None => return (StatusCode::NOT_FOUND, "Volume not found").into_response(),
+    };
+
+    if is_forbidden_path(&path) {
+        return (StatusCode::FORBIDDEN, "Invalid path").into_response();
     }
 
-    match tokio::fs::write(&file_path, payload.content).await {
-        Ok(_) => (StatusCode::OK, "Saved").into_response(),
+    let file_path = resolve_wiki_path(wiki_path, &path).await;
+
+    if !file_path.starts_with(wiki_path) {
+        return (StatusCode::FORBIDDEN, "Access denied").into_response();
+    }
+
+    let git_state = state.git_states.get(&volume).cloned();
+    let _write_guard = match git_state.as_ref() {
+        Some(gs) => Some(gs.write_lock.lock().await),
+        None => None,
+    };
+
+    let existing = match tokio::fs::read_to_string(&file_path).await {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+
+    let addition = payload.content.trim_matches('\n');
+    let new_content = if existing.trim().is_empty() {
+        format!("{}\n", addition)
+    } else if addition.starts_with("- ") || addition.starts_with("* ") {
+        let base = existing.trim_end_matches('\n');
+        let last_line = base
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("");
+        let sep = if last_line.trim_start().starts_with("- ")
+            || last_line.trim_start().starts_with("* ")
+        {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        format!("{}{}{}\n", base, sep, addition)
+    } else {
+        let base = existing.trim_end_matches('\n');
+        format!("{}\n\n{}\n", base, addition)
+    };
+
+    match atomic_write_file(&file_path, &new_content).await {
+        Ok(_) => Json(WikiPage {
+            path,
+            content: new_content,
+        })
+        .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

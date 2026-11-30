@@ -1,10 +1,13 @@
-use pulldown_cmark::{CowStr, LinkType, Parser, Tag, TagEnd};
+use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::collections::VecDeque;
 
-/// A wrapper around pulldown_cmark::Parser to handle WikiLinks.
-pub struct WikiLinkParser<'a> {
-    parser: Parser<'a>,
-    events: VecDeque<pulldown_cmark::Event<'a>>,
+/// A wrapper around any `pulldown_cmark` event iterator to handle WikiLinks.
+pub struct WikiLinkParser<'a, I = Parser<'a>>
+where
+    I: Iterator<Item = Event<'a>>,
+{
+    parser: I,
+    events: VecDeque<Event<'a>>,
     volume: String,
     current_path: String,
 }
@@ -18,8 +21,11 @@ fn is_image_link(link: &str) -> bool {
         || lower.ends_with(".webp")
 }
 
-impl<'a> WikiLinkParser<'a> {
-    pub fn new(parser: Parser<'a>, volume: String, current_path: String) -> Self {
+impl<'a, I> WikiLinkParser<'a, I>
+where
+    I: Iterator<Item = Event<'a>>,
+{
+    pub fn new(parser: I, volume: String, current_path: String) -> Self {
         Self {
             parser,
             events: VecDeque::new(),
@@ -76,8 +82,11 @@ impl<'a> WikiLinkParser<'a> {
     }
 }
 
-impl<'a> Iterator for WikiLinkParser<'a> {
-    type Item = pulldown_cmark::Event<'a>;
+impl<'a, I> Iterator for WikiLinkParser<'a, I>
+where
+    I: Iterator<Item = Event<'a>>,
+{
+    type Item = Event<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(event) = self.events.pop_front() {
@@ -243,6 +252,68 @@ impl<'a> Iterator for WikiLinkParser<'a> {
 
         Some(event)
     }
+}
+
+/// Render markdown to sanitized HTML with WikiLink resolution and optional
+/// byte-offset interactive task checkboxes (`data-byte-start` / `data-byte-end`).
+pub fn render_markdown_html(
+    markdown: &str,
+    volume: &str,
+    current_path: &str,
+    interactive_tasks: bool,
+) -> String {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_TASKLISTS);
+
+    let sanitized_stream = Parser::new_ext(markdown, options)
+        .into_offset_iter()
+        .map(move |(event, range)| match event {
+            // Security: escape raw HTML in markdown so embedded scripts/tags cannot execute
+            Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+            // Emit trusted interactive checkbox HTML with exact UTF-8 byte offsets
+            Event::TaskListMarker(checked) if interactive_tasks => {
+                let checked_attr = if checked { " checked" } else { "" };
+                let html = format!(
+                    "<label class=\"task-checkbox-hit\"><input type=\"checkbox\" class=\"task-checkbox\" data-byte-start=\"{}\" data-byte-end=\"{}\"{} /></label>",
+                    range.start, range.end, checked_attr
+                );
+                Event::InlineHtml(CowStr::from(html))
+            }
+            other => other,
+        });
+
+    let wiki_parser = WikiLinkParser::new(
+        sanitized_stream,
+        volume.to_string(),
+        current_path.to_string(),
+    );
+    let mut html_output = String::new();
+    pulldown_cmark::html::push_html(&mut html_output, wiki_parser);
+    html_output
+}
+
+/// Safely toggle a markdown tasklist marker (`[ ]` <-> `[x]`) at exact UTF-8 byte offsets.
+/// Returns `None` if the byte range is out of bounds, not on char boundaries, or not a valid marker.
+pub fn toggle_task_at_byte_range(content: &str, start: usize, end: usize) -> Option<String> {
+    if start >= end || end > content.len() {
+        return None;
+    }
+    if !content.is_char_boundary(start) || !content.is_char_boundary(end) {
+        return None;
+    }
+    let slice = &content[start..end];
+    let replacement = match slice {
+        "[ ]" => "[x]",
+        "[x]" | "[X]" => "[ ]",
+        _ => return None,
+    };
+    let mut updated = String::with_capacity(content.len());
+    updated.push_str(&content[..start]);
+    updated.push_str(replacement);
+    updated.push_str(&content[end..]);
+    Some(updated)
 }
 
 #[cfg(test)]
@@ -470,5 +541,31 @@ mod tests {
         let output = render(input, "default", "Folder/File.md");
         assert!(output
             .contains(r#"<img src="/wiki/default/Folder/assets/image.png" alt="Alt Text" />"#));
+    }
+
+    #[test]
+    fn test_render_markdown_html_sanitizes_raw_html() {
+        let input = "Hello <script>alert(1)</script> and <img src=x onerror=alert(2)>";
+        let output = render_markdown_html(input, "default", "index.md", true);
+        assert!(!output.contains("<script>"));
+        assert!(!output.contains("<img src=x"));
+        assert!(output.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn test_render_markdown_html_interactive_task_offsets() {
+        let input = "- [ ] First\n- [x] Second\n";
+        let output = render_markdown_html(input, "default", "todo.md", true);
+        assert!(output.contains("data-byte-start=\"2\" data-byte-end=\"5\""));
+        assert!(output.contains("data-byte-start=\"14\" data-byte-end=\"17\" checked"));
+
+        let toggled = toggle_task_at_byte_range(input, 2, 5).expect("should toggle first");
+        assert_eq!(toggled, "- [x] First\n- [x] Second\n");
+
+        let untoggled = toggle_task_at_byte_range(&toggled, 14, 17).expect("should toggle second");
+        assert_eq!(untoggled, "- [x] First\n- [ ] Second\n");
+
+        assert!(toggle_task_at_byte_range(input, 0, 2).is_none());
+        assert!(toggle_task_at_byte_range(input, 100, 103).is_none());
     }
 }

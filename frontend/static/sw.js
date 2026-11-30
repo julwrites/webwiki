@@ -1,6 +1,6 @@
 // Bump this version string whenever static assets change.
 // All clients will evict the old cache and re-fetch everything on next load.
-const CACHE_NAME = 'vimwiki-v7';
+const CACHE_NAME = 'vimwiki-v8';
 
 // Assets pre-cached on install (app shell only — no wasm, handled at runtime).
 const ASSETS = [
@@ -49,8 +49,13 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request)
       .then((networkResponse) => {
-        // Cache a fresh copy if the response is valid.
-        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+        // Cache a fresh copy if the response is valid and not an authenticated wiki page URL.
+        if (
+          networkResponse &&
+          networkResponse.status === 200 &&
+          networkResponse.type === 'basic' &&
+          !url.pathname.startsWith('/wiki/')
+        ) {
           const toCache = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, toCache));
         }

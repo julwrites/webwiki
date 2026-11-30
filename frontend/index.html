@@ -2,7 +2,8 @@
 <html>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0d1117" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
@@ -10,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/style.css?v=7" />
+    <link rel="stylesheet" href="/style.css?v=8" />
 
     <!-- Diagram Libraries -->
     <!-- Pinning versions for stability -->
@@ -41,6 +42,28 @@
       }
     </script>
     <script type="module">
+        // Track visualViewport for iOS/Android software keyboard height & offset
+        (function initVisualViewport() {
+            const root = document.documentElement;
+            const update = () => {
+                const vv = window.visualViewport;
+                if (!vv) {
+                    root.style.setProperty('--vvh', `${window.innerHeight}px`);
+                    root.style.setProperty('--kb-inset', '0px');
+                    return;
+                }
+                const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+                root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+                root.style.setProperty('--kb-inset', `${kb}px`);
+            };
+            update();
+            if (window.visualViewport) {
+                window.visualViewport.addEventListener('resize', update);
+                window.visualViewport.addEventListener('scroll', update);
+            }
+            window.addEventListener('resize', update);
+        })();
+
         // Safe fallbacks so Yew/WASM can mount immediately without waiting on external CDN ESM imports
         window.registerOpenSearchCallback = window.registerOpenSearchCallback || function(cb) {
             window._onOpenSearchCallback = cb;
@@ -48,11 +71,13 @@
         window.applyEditorShortcuts = window.applyEditorShortcuts || function() {};
         window.setupEditor = window.setupEditor || function(elementId, initialContent, onSaveCallback, vimMode, onQuitCallback) {
             window._pendingSetupEditor = [elementId, initialContent, onSaveCallback, vimMode, onQuitCallback];
+            window._fallbackSaveCallback = onSaveCallback;
             const el = document.getElementById(elementId);
             if (el) el.value = initialContent;
         };
         window.destroyEditor = window.destroyEditor || function() {
             window._pendingSetupEditor = null;
+            window._fallbackSaveCallback = null;
         };
         window.focusEditor = window.focusEditor || function(elementId) {
             const el = document.getElementById(elementId);
@@ -61,7 +86,15 @@
         window.wrapSelection = window.wrapSelection || function() {};
         window.insertTextAtCursor = window.insertTextAtCursor || function() {};
         window.toggleHeader = window.toggleHeader || function() {};
-        window.triggerSave = window.triggerSave || function() {};
+        window.toggleLinePrefix = window.toggleLinePrefix || function() {};
+        window.indentSelection = window.indentSelection || function() {};
+        window.outdentSelection = window.outdentSelection || function() {};
+        window.triggerSave = window.triggerSave || function(elementId) {
+            const el = document.getElementById(elementId || 'code-editor');
+            if (window._fallbackSaveCallback && el) {
+                window._fallbackSaveCallback(el.value);
+            }
+        };
         window.triggerUndo = window.triggerUndo || function() {};
         window.triggerRedo = window.triggerRedo || function() {};
         window.insertDateTime = window.insertDateTime || function() {};
@@ -81,7 +114,7 @@
         window.renderGraphviz = window.renderGraphviz || function() {};
         window.renderDrawio = window.renderDrawio || function() {};
 
-        const v = 'v7';
+        const v = 'v8';
         // Load CodeMirror 6 interop in parallel so esm.sh latency/failures never block app startup
         import(`/editor_interop.js?v=${v}`).catch((err) => {
             console.error('Failed to load editor_interop.js:', err);

@@ -112,7 +112,7 @@ pub async fn require_auth(
 }
 
 pub async fn require_write_access(
-    Path(volume): Path<String>,
+    Path(params): Path<std::collections::HashMap<String, String>>,
     session: Session,
     req: Request,
     next: Next,
@@ -121,13 +121,15 @@ pub async fn require_write_access(
         return Ok(next.run(req).await);
     }
 
+    let volume = params.get("volume").ok_or(StatusCode::BAD_REQUEST)?;
+
     let user: User = session
         .get(USER_SESSION_KEY)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    if let Some(perm) = user.permissions.get(&volume) {
+    if let Some(perm) = user.permissions.get(volume) {
         if perm.contains('w') {
             return Ok(next.run(req).await);
         }
