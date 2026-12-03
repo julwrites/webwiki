@@ -1261,6 +1261,7 @@ textarea:focus {
     /* Mobile reading & editing content shells */
     .content.mobile-reading-content {
         padding: calc(var(--header-height-mobile) + var(--safe-top) + 12px) var(--space-md) calc(var(--floating-bar-height) + var(--floating-bar-margin) + var(--safe-bottom) + 28px);
+        scroll-behavior: smooth;
     }
 
     .content.mobile-editing-content {
@@ -1881,6 +1882,44 @@ textarea:focus {
 }
 
 .floating-action-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+}
+
+/* 4b. Smart Floating Scroll-to-Bottom / Scroll-to-Top Button (Mobile Read Mode) */
+.mobile-scroll-jump-btn {
+    position: fixed;
+    right: calc(var(--floating-bar-margin) + var(--safe-right));
+    bottom: calc(var(--floating-bar-height) + var(--floating-bar-margin) + var(--safe-bottom) + 12px);
+    width: var(--touch-target-min);
+    height: var(--touch-target-min);
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--surface-floating-border);
+    background-color: var(--surface-floating);
+    -webkit-backdrop-filter: var(--surface-blur);
+    backdrop-filter: var(--surface-blur);
+    color: var(--color-fg-default);
+    box-shadow: var(--shadow-floating);
+    z-index: var(--z-floating-bar);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: transform var(--duration-fast) var(--ease-standard),
+                background-color var(--duration-fast) var(--ease-standard),
+                opacity var(--duration-fast) var(--ease-standard);
+}
+
+.mobile-scroll-jump-btn:hover {
+    background-color: var(--color-canvas-elevated);
+}
+
+.mobile-scroll-jump-btn:active {
+    transform: scale(0.92);
+}
+
+.mobile-scroll-jump-btn:focus-visible {
     outline: none;
     box-shadow: var(--focus-ring);
 }

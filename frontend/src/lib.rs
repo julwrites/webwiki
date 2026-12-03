@@ -11,8 +11,8 @@ use components::conflict_modal::ConflictModal;
 use components::drawer::Drawer;
 use components::history_modal::HistoryModal;
 use components::icons::{
-    IconAlertCircle, IconCalendar, IconChecklist, IconCode, IconIndent, IconLink, IconList,
-    IconOutdent, IconRedo, IconUndo,
+    IconAlertCircle, IconArrowDown, IconArrowUp, IconCalendar, IconChecklist, IconCode, IconIndent,
+    IconLink, IconList, IconOutdent, IconRedo, IconUndo,
 };
 use components::mobile_floating_bar::MobileFloatingBar;
 use components::mobile_header::MobileHeader;
@@ -252,6 +252,8 @@ fn layout() -> Html {
     let is_quick_append_open = use_state(|| false);
     let is_editing = use_state(|| false);
     let header_hidden = use_state(|| false);
+    let is_scrollable = use_state(|| false);
+    let is_near_bottom = use_state(|| false);
     let last_scroll_top = use_mut_ref(|| 0i32);
     let content_ref = use_node_ref();
     let active_page_meta = use_state(ActivePageMeta::default);
@@ -616,8 +618,47 @@ fn layout() -> Html {
     let is_dark = *theme == "dark";
     let effective_vim_mode = if is_mobile { false } else { *vim_mode };
 
+    // Re-measure whether the current document is scrollable after render/navigation/edit
+    {
+        let content_ref = content_ref.clone();
+        let is_scrollable = is_scrollable.clone();
+        let is_near_bottom = is_near_bottom.clone();
+        use_effect_with(
+            (
+                current_volume.clone(),
+                current_path.clone(),
+                active_page_meta.content.len(),
+                *is_editing,
+                is_mobile,
+            ),
+            move |(_, _, _, editing, mobile)| {
+                if !*mobile || *editing {
+                    is_scrollable.set(false);
+                    is_near_bottom.set(false);
+                } else {
+                    let content_ref = content_ref.clone();
+                    let is_scrollable = is_scrollable.clone();
+                    let is_near_bottom = is_near_bottom.clone();
+                    let timeout = gloo_timers::callback::Timeout::new(120, move || {
+                        if let Some(el) = content_ref.cast::<web_sys::Element>() {
+                            let scrollable = el.scroll_height() > el.client_height() + 120;
+                            let near_bottom =
+                                el.scroll_top() + el.client_height() >= el.scroll_height() - 64;
+                            is_scrollable.set(scrollable);
+                            is_near_bottom.set(near_bottom);
+                        }
+                    });
+                    timeout.forget();
+                }
+                || ()
+            },
+        );
+    }
+
     let on_content_scroll = {
         let header_hidden = header_hidden.clone();
+        let is_scrollable = is_scrollable.clone();
+        let is_near_bottom = is_near_bottom.clone();
         let last_scroll_top = last_scroll_top.clone();
         let content_ref = content_ref.clone();
         let is_editing_val = *is_editing;
@@ -627,6 +668,15 @@ fn layout() -> Html {
             }
             if let Some(el) = content_ref.cast::<web_sys::Element>() {
                 let current = el.scroll_top();
+                let scrollable = el.scroll_height() > el.client_height() + 120;
+                let near_bottom = current + el.client_height() >= el.scroll_height() - 64;
+                if *is_scrollable != scrollable {
+                    is_scrollable.set(scrollable);
+                }
+                if *is_near_bottom != near_bottom {
+                    is_near_bottom.set(near_bottom);
+                }
+
                 let mut prev = last_scroll_top.borrow_mut();
                 let delta = current - *prev;
                 if current <= 16 || delta <= -12 {
@@ -635,6 +685,22 @@ fn layout() -> Html {
                 } else if current > 64 && delta >= 24 {
                     header_hidden.set(true);
                     *prev = current;
+                }
+            }
+        })
+    };
+
+    let on_scroll_jump = {
+        let content_ref = content_ref.clone();
+        let is_near_bottom = is_near_bottom.clone();
+        let header_hidden = header_hidden.clone();
+        Callback::from(move |_: MouseEvent| {
+            if let Some(el) = content_ref.cast::<web_sys::Element>() {
+                if *is_near_bottom {
+                    el.set_scroll_top(0);
+                    header_hidden.set(false);
+                } else {
+                    el.set_scroll_top(el.scroll_height());
                 }
             }
         })
@@ -743,6 +809,21 @@ fn layout() -> Html {
 
             if is_mobile {
                 if !is_login_route && !*is_editing {
+                    if *is_scrollable && !*is_quick_append_open && !*is_search_open && !*is_drawer_open {
+                        <button
+                            class="mobile-scroll-jump-btn"
+                            type="button"
+                            onclick={on_scroll_jump}
+                            aria-label={if *is_near_bottom { "Scroll to top" } else { "Scroll to bottom" }}
+                            title={if *is_near_bottom { "Scroll to top" } else { "Scroll to bottom" }}
+                        >
+                            if *is_near_bottom {
+                                <IconArrowUp size={18} />
+                            } else {
+                                <IconArrowDown size={18} />
+                            }
+                        </button>
+                    }
                     <MobileFloatingBar
                         is_drawer_open={*is_drawer_open}
                         can_edit={active_page_meta.can_edit}

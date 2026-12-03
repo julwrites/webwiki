@@ -371,3 +371,25 @@ pub fn icon_refresh(props: &IconProps) -> Html {
         </svg>
     }
 }
+
+#[function_component(IconArrowDown)]
+pub fn icon_arrow_down(props: &IconProps) -> Html {
+    let s = size_str(props.size, 18);
+    html! {
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width={s.clone()} height={s} class={props.class.clone()} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <polyline points="19 12 12 19 5 12"></polyline>
+        </svg>
+    }
+}
+
+#[function_component(IconArrowUp)]
+pub fn icon_arrow_up(props: &IconProps) -> Html {
+    let s = size_str(props.size, 18);
+    html! {
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width={s.clone()} height={s} class={props.class.clone()} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="19" x2="12" y2="5"></line>
+            <polyline points="5 12 12 5 19 12"></polyline>
+        </svg>
+    }
+}
