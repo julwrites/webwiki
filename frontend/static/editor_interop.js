@@ -894,9 +894,11 @@ window.setupEditor = function(elementId, initialContent, onSaveCallback, vimMode
         cmContainer.innerHTML = ''; 
     }
 
-    const isMobile = (('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || (navigator.msMaxTouchPoints > 0)) &&
-        (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
-         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+    const isIPad = /iPad/i.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isMobile = !isIPad &&
+        (('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || (navigator.msMaxTouchPoints > 0)) &&
+        (/Android|iPhone|iPod|Mobile/i.test(navigator.userAgent) ||
          (window.matchMedia && (window.matchMedia('(max-width: 768px)').matches || window.matchMedia('(pointer: coarse)').matches)));
 
     let wasInInsertMode = false;

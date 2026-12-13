@@ -58,7 +58,25 @@ extern "C" {
     fn destroyEditor(element_id: &str);
 }
 
+fn is_ipad_from_signals(user_agent: &str, platform: &str, max_touch_points: i32) -> bool {
+    if user_agent.to_lowercase().contains("ipad") {
+        return true;
+    }
+    platform == "MacIntel" && max_touch_points > 1
+}
+
+fn is_ipad_device() -> bool {
+    let nav = gloo_utils::window().navigator();
+    let ua = nav.user_agent().unwrap_or_default();
+    let platform = nav.platform().unwrap_or_default();
+    let touch_points = nav.max_touch_points();
+    is_ipad_from_signals(&ua, &platform, touch_points)
+}
+
 fn check_is_mobile_viewport() -> bool {
+    if is_ipad_device() {
+        return false;
+    }
     gloo_utils::window()
         .match_media("(max-width: 768px)")
         .ok()
@@ -88,31 +106,43 @@ fn use_is_mobile() -> bool {
     *is_mobile
 }
 
-fn is_touch_or_mobile_device() -> bool {
-    let window = gloo_utils::window();
-    if check_is_mobile_viewport() {
+fn is_touch_or_mobile_from_signals(
+    is_mobile_viewport: bool,
+    pointer_coarse: bool,
+    user_agent: &str,
+    platform: &str,
+    max_touch_points: i32,
+) -> bool {
+    if is_ipad_from_signals(user_agent, platform, max_touch_points) {
+        return false;
+    }
+    if is_mobile_viewport || pointer_coarse || max_touch_points > 1 {
         return true;
     }
-    if window
+    let lower = user_agent.to_lowercase();
+    lower.contains("mobile") || lower.contains("android")
+}
+
+fn is_touch_or_mobile_device() -> bool {
+    let window = gloo_utils::window();
+    let is_mobile_viewport = check_is_mobile_viewport();
+    let pointer_coarse = window
         .match_media("(pointer: coarse)")
         .ok()
         .flatten()
         .map(|mql| mql.matches())
-        .unwrap_or(false)
-    {
-        return true;
-    }
+        .unwrap_or(false);
     let nav = window.navigator();
-    if nav.max_touch_points() > 1 {
-        return true;
-    }
-    if let Ok(ua) = nav.user_agent() {
-        let lower = ua.to_lowercase();
-        if lower.contains("mobile") || lower.contains("ipad") || lower.contains("android") {
-            return true;
-        }
-    }
-    false
+    let ua = nav.user_agent().unwrap_or_default();
+    let platform = nav.platform().unwrap_or_default();
+    let touch_points = nav.max_touch_points();
+    is_touch_or_mobile_from_signals(
+        is_mobile_viewport,
+        pointer_coarse,
+        &ua,
+        &platform,
+        touch_points,
+    )
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -2077,5 +2107,58 @@ fn editor(props: &EditorProps) -> Html {
                 </div>
             }
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipad_os_safari_macintel_with_touch_is_desktop() {
+        let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+        assert!(is_ipad_from_signals(ua, "MacIntel", 5));
+        assert!(!is_touch_or_mobile_from_signals(
+            true, true, ua, "MacIntel", 5
+        ));
+        assert!(!is_touch_or_mobile_from_signals(
+            false, true, ua, "MacIntel", 5
+        ));
+    }
+
+    #[test]
+    fn ipad_explicit_ua_is_desktop() {
+        let ua = "Mozilla/5.0 (iPad; CPU OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/115.0 Mobile/15E148 Safari/604.1";
+        assert!(is_ipad_from_signals(ua, "iPad", 5));
+        assert!(!is_touch_or_mobile_from_signals(true, true, ua, "iPad", 5));
+    }
+
+    #[test]
+    fn iphone_remains_mobile() {
+        let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+        assert!(!is_ipad_from_signals(ua, "iPhone", 5));
+        assert!(is_touch_or_mobile_from_signals(true, true, ua, "iPhone", 5));
+    }
+
+    #[test]
+    fn android_phone_remains_mobile() {
+        let ua = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+        assert!(!is_ipad_from_signals(ua, "Linux armv81", 5));
+        assert!(is_touch_or_mobile_from_signals(
+            true,
+            true,
+            ua,
+            "Linux armv81",
+            5
+        ));
+    }
+
+    #[test]
+    fn mac_desktop_remains_desktop() {
+        let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+        assert!(!is_ipad_from_signals(ua, "MacIntel", 0));
+        assert!(!is_touch_or_mobile_from_signals(
+            false, false, ua, "MacIntel", 0
+        ));
     }
 }
